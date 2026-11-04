@@ -84,6 +84,24 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(restored.data["attempt"]["usage"]["cached_tokens"], 3)
         self.assertEqual(restored.data["window"], {"phase": "armed", "deadline": 18102})
 
+    def test_second_verification_tolerates_one_second_rounding(self):
+        for delta in (-1, 1):
+            with self.subTest(delta=delta):
+                engine = self.completed()
+                engine.observe(snapshot(108, reset=18102), 108, 108)
+                self.assertEqual(engine.observe(snapshot(138, reset=18102 + delta), 138, 138),
+                                 "fixed_reset_observed")
+                restored = Schedule(copy.deepcopy(engine.data), BINDING)
+                self.assertEqual(restored.data["window"]["deadline"], 18102 + delta)
+
+    def test_larger_verification_movement_blocks_and_saves_evidence(self):
+        engine = self.completed()
+        engine.observe(snapshot(108, reset=18102), 108, 108)
+        with self.assertRaises(ScheduleError):
+            engine.observe(snapshot(138, reset=18104), 138, 138)
+        self.assertEqual(engine.data["attempt"]["phase"], "blocked")
+        self.assertEqual(engine.data["attempt"]["rejected_sample"], {"at": 138, "reset": 18104})
+
     def test_drifting_reset_blocks_instead_of_resending(self):
         engine = self.completed()
         self.assertEqual(engine.observe(snapshot(108), 108, 108), "verification_sample")
@@ -172,6 +190,7 @@ class PersistentScheduleTests(unittest.TestCase):
             engine.observe(snapshot(138), 138, 138)
         saved = self.store.read("schedule.json")
         self.assertEqual(saved["attempt"]["phase"], "blocked")
+        self.assertEqual(saved["attempt"]["rejected_sample"], {"at": 138, "reset": 18138})
         with self.assertRaises(ScheduleError):
             PersistentSchedule(self.store, BINDING)
         self.assertEqual(self.store.read("schedule.json"), saved)

@@ -10,6 +10,7 @@ from .inference import InferenceError, usage_counts
 DURATION = 18000
 GRACE = 5
 CONFIRM = 2
+RESET_JITTER = 1
 
 
 class ScheduleError(Exception):
@@ -66,7 +67,7 @@ class Schedule:
                     or any(not attempt["started_at"] - 10 <= s["reset"] - DURATION <= attempt["finished_at"] + 10
                            for s in samples)
                     or samples and samples[0]["at"] < attempt["finished_at"] + 5
-                    or len(samples) == 2 and (samples[1]["reset"] != samples[0]["reset"]
+                    or len(samples) == 2 and (abs(samples[1]["reset"] - samples[0]["reset"]) > RESET_JITTER
                         or samples[1]["at"] < max(attempt["finished_at"] + 35, samples[0]["at"] + CONFIRM))):
                 raise ScheduleError("Saved verification is incomplete; preserve state.")
 
@@ -172,8 +173,9 @@ class Schedule:
             return "await_verification"
         anchor = current.resets_at - DURATION
         if (not attempt["started_at"] - 10 <= anchor <= attempt["finished_at"] + 10
-                or current.resets_at <= now or samples and current.resets_at != samples[0]["reset"]):
+                or current.resets_at <= now or samples and abs(current.resets_at - samples[0]["reset"]) > RESET_JITTER):
             attempt["phase"] = "blocked"
+            attempt["rejected_sample"] = {"at": now, "reset": current.resets_at}
             raise ScheduleError("Post-request reset did not stay fixed near the request; no retry permitted.")
         samples.append({"at": now, "reset": current.resets_at})
         if len(samples) == 2:
