@@ -201,7 +201,33 @@ def run(directory, *, send=False, once=False, interval=300, reset_before_expiry_
             health.stop()
 
 
+class _ObservationLog:
+    """Log observation changes and hourly progress, independently of polling."""
+
+    def __init__(self, emit, once):
+        self.emit = emit
+        self.once = once
+        self.previous = None
+        self.last_at = None
+        self.last_reset = None
+
+    def observe(self, snapshot, decision, now, send):
+        window = snapshot.five_hour_window()
+        active = decision in {"active_window", "stable_window", "await_boundary"}
+        key = ("active" if active else decision, snapshot.ordinary_usage_allowed,
+               window.used_percent == 100)
+        changed_reset = active and self.last_reset is not None and abs(window.resets_at - self.last_reset) > 1
+        important = decision in {"verification_sample", "fixed_reset_observed"}
+        if (self.once or important or key != self.previous or changed_reset
+                or self.last_at is None or now - self.last_at >= 3600):
+            self.emit({"event": decision, "at": now, "automatic_requests_enabled": send,
+                       "reset_at": window.resets_at, "remaining_percent": window.remaining_percent,
+                       "ordinary_usage_allowed": snapshot.ordinary_usage_allowed})
+            self.previous, self.last_at, self.last_reset = key, now, window.resets_at
+
+
 def _loop(session, engine, resets, health, *, send, once, interval, emit):
+    observations = _ObservationLog(emit, once)
     while True:
         _ready(session, send=send, once=once, emit=emit, health=health)
         try:
@@ -214,9 +240,7 @@ def _loop(session, engine, resets, health, *, send, once, interval, emit):
             # renewal path rather than hiding a POST inside the GET retry loop.
             continue
         decision = engine.observe(snapshot, started, now)
-        window = snapshot.five_hour_window()
-        emit({"event": decision, "at": now, "automatic_requests_enabled": send,
-              "reset_at": window.resets_at, "remaining_percent": window.remaining_percent})
+        observations.observe(snapshot, decision, now, send)
         reset_wait = resets.tick(session, engine, send=send, emit=emit)
         if not reset_wait and decision == "idle_window" and send and snapshot.ordinary_usage_allowed is True:
             health.update(phase="requesting", next_action="wake_request", next_action_at=None)

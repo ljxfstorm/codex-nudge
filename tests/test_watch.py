@@ -234,6 +234,28 @@ class WatchTests(unittest.TestCase):
             self.run_once()
         self.assertEqual(self.sent, 0)
 
+    def test_wait_logs_are_hourly_but_health_and_queries_still_update(self):
+        class Finished(Exception):
+            pass
+
+        self.anchor = 0
+        polls = 0
+
+        def sleep(delay):
+            nonlocal polls
+            polls += 1
+            self.assertEqual(self.health()["last_successful_query_at"], self.now)
+            if polls == 14:
+                raise Finished()
+            self.now += delay
+
+        with patch.object(watch, "sleep_for", side_effect=sleep), self.assertRaises(Finished):
+            watch.run(self.directory, send=False, emit=self.events.append)
+        observations = [e for e in self.events if e["event"] != "watcher_started"]
+        self.assertEqual([e["at"] for e in observations], [100, 3700])
+        self.assertEqual(self.gets, 14)
+        self.assertEqual(self.sent, 0)
+
     def test_continuous_watch_finishes_a_cycle_without_repeating_inference(self):
         class Finished(Exception):
             pass
@@ -649,3 +671,30 @@ sys.exit(main(["--state-dir", sys.argv[1], "watch", "--no-send"]))
         with patch.object(watch, "sleep_for", side_effect=sleep), self.assertRaises(auth.AccessTokenExpired):
             watch.run(self.directory, send=False)
         self.assertEqual((self.refreshes, self.sent), (0, 0))
+
+
+class ObservationLogTests(unittest.TestCase):
+    def sample(self, reset=19000, used=0, allowed=True):
+        from quota_window.quota import Snapshot, Window
+        return Snapshot(True, allowed, (Window("codex", "primary", 18000, reset, used),))
+
+    def test_changes_and_key_events_are_kept_without_percentage_noise(self):
+        events = []
+        log = watch._ObservationLog(events.append, False)
+        log.observe(self.sample(), "active_window", 1000, True)
+        log.observe(self.sample(reset=19001, used=10), "await_boundary", 1300, True)
+        self.assertEqual(len(events), 1)
+        log.observe(self.sample(reset=20000, used=10), "await_boundary", 1600, True)
+        log.observe(self.sample(reset=20000, used=100, allowed=False), "await_boundary", 1900, True)
+        log.observe(self.sample(reset=20000, used=90, allowed=True), "await_boundary", 2200, True)
+        log.observe(self.sample(), "verification_sample", 2205, True)
+        log.observe(self.sample(), "fixed_reset_observed", 2235, True)
+        self.assertEqual(len(events), 6)
+
+    def test_floating_deadlines_do_not_emit_every_poll_and_once_always_emits(self):
+        for once, expected in ((False, 1), (True, 2)):
+            events = []
+            log = watch._ObservationLog(events.append, once)
+            log.observe(self.sample(reset=19000), "idle_window", 1000, False)
+            log.observe(self.sample(reset=19300), "idle_window", 1300, False)
+            self.assertEqual(len(events), expected)
