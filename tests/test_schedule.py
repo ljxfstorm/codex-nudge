@@ -84,8 +84,8 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(restored.data["attempt"]["usage"]["cached_tokens"], 3)
         self.assertEqual(restored.data["window"], {"phase": "armed", "deadline": 18102})
 
-    def test_second_verification_tolerates_one_second_rounding(self):
-        for delta in (-1, 1):
+    def test_second_verification_tolerates_two_second_variation(self):
+        for delta in (-2, -1, 1, 2):
             with self.subTest(delta=delta):
                 engine = self.completed()
                 engine.observe(snapshot(108, reset=18102), 108, 108)
@@ -98,9 +98,9 @@ class ScheduleTests(unittest.TestCase):
         engine = self.completed()
         engine.observe(snapshot(108, reset=18102), 108, 108)
         with self.assertRaises(ScheduleError):
-            engine.observe(snapshot(138, reset=18104), 138, 138)
+            engine.observe(snapshot(138, reset=18105), 138, 138)
         self.assertEqual(engine.data["attempt"]["phase"], "blocked")
-        self.assertEqual(engine.data["attempt"]["rejected_sample"], {"at": 138, "reset": 18104})
+        self.assertEqual(engine.data["attempt"]["rejected_sample"], {"at": 138, "reset": 18105})
 
     def test_drifting_reset_blocks_instead_of_resending(self):
         engine = self.completed()

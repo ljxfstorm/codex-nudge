@@ -10,7 +10,7 @@ from .inference import InferenceError, usage_counts
 DURATION = 18000
 GRACE = 5
 CONFIRM = 2
-RESET_JITTER = 1
+RESET_JITTER = 2
 
 
 class ScheduleError(Exception):
