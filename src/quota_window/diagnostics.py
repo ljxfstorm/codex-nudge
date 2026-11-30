@@ -8,6 +8,7 @@ import re
 import time
 
 from . import __version__
+from .resets import DEFAULT_MIN_WEEKLY_USED
 from .inference import InferenceError, safe_content_type, usage_counts
 from .storage import StorageError, read_snapshot
 
@@ -100,7 +101,8 @@ def collect(directory, *, settings=None):
               "configuration": {"provided": settings is not None,
                                 "watch_send": settings.send if settings else False,
                                 "interval_seconds": settings.interval if settings else 300,
-                                "reset_before_expiry_seconds": settings.reset_before_expiry_seconds if settings else None}}
+                                "reset_before_expiry_seconds": settings.reset_before_expiry_seconds if settings else None,
+                                "reset_min_weekly_used_percent": settings.reset_min_weekly_used_percent if settings else DEFAULT_MIN_WEEKLY_USED}}
     status, reset = _record(directory / "watch", "resets.json")
     redemption = report["reset_redemption"] = {"record": status}
     if reset and isinstance(reset.get("attempt"), dict):

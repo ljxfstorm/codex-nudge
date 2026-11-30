@@ -47,9 +47,9 @@
 
 ## 到期兑换与恢复
 
-`resets.py` 只保留机会 ID、状态、精确到期时间及套餐支持，忽略推荐人、头像与文案。基于官方 Codex rust-v0.164.0 的固定实现（`6aaac694803004a63c6f393d153c96d22521a6b9`），通过 WHAM `rate-limit-reset-credits` GET 查询，POST 到其 `/consume` 路径，提交 `credit_id` 与 `redeem_request_id`。该请求不执行模型推理。只有发送模式且显式配置提前量时才消费，额度尚未耗尽不会在客户端阻止兑换；服务端决定适用窗口。
+`resets.py` 只保留机会 ID、状态、精确到期时间及套餐支持，忽略推荐人、头像与文案。基于官方 Codex rust-v0.164.0 的固定实现（`6aaac694803004a63c6f393d153c96d22521a6b9`），通过 WHAM `rate-limit-reset-credits` GET 查询，POST 到其 `/consume` 路径，提交 `credit_id` 与 `redeem_request_id`。该请求不执行模型推理。只有发送模式且显式配置提前量时才消费，不要求额度耗尽，但新兑换须通过最低周用量保护；服务端决定适用窗口。
 
-`ExpiringResets` 复用 watcher 的生命周期租约，将账户绑定与单个兑换尝试保存在私有 `watch/resets.json`。最终额度 GET、机会 GET、意图保存和 POST 在 `AuthSession` 凭据锁内完成；意图未保存就不 POST。`sending` 表示结果尚未保存，`received` 表示收到明确成功但尚未确认，`verified` 表示同一机会已标为 redeemed 且后置额度查询账户匹配，`skipped` 表示服务端明确返回 nothing_to_reset 或 no_credit。无效果结果冷却 300 秒后可基于新查询创建新尝试。
+`ExpiringResets` 复用 watcher 的生命周期租约，将账户绑定与单个兑换尝试保存在私有 `watch/resets.json`。最终额度 GET、机会 GET、意图保存和 POST 在 `AuthSession` 凭据锁内完成；意图未保存就不 POST。新尝试在最终额度查询中要求唯一普通 weekly 窗口已用至少配置门槛（默认 20%）；不足或不明确时不写发送意图，最多按 300 秒间隔再观察，不围绕过去的到期提前时刻空转。每张卡的相同延后原因仅记录一次，进程重启后可再记录；仍可在到期前达到门槛。该保护不参与已持久化发送或收到结果的恢复。`sending` 表示结果尚未保存，`received` 表示收到明确成功但尚未确认，`verified` 表示同一机会已标为 redeemed 且后置额度查询账户匹配，`skipped` 表示服务端明确返回 nothing_to_reset 或 no_credit。无效果结果冷却 300 秒后可基于新查询创建新尝试。
 
 恢复先查原机会；已兑换则只做后置查询，仍可用时仅用原幂等键和原 ID 重试，最多四次 POST；服务端 Retry-After 进入持久 retry_at。过期后不再 POST，但仍可查询确认已有兑换。未知响应保留 sending 并停止；确认超过十分钟也停止。sending 状态下，计数变化或详情缺失不能证明已兑换；received 已保存明确成功结果，历史列表省略条目时可用该结果与后置额度查询完成确认。
 

@@ -36,6 +36,7 @@ class ResetTests(unittest.TestCase):
         self.failure = None
         self.fail_after_redeem = False
         self.code = "reset"
+        self.weekly_used = 61
         self.expire_at_preflight = False
         self.session = AuthSession(self.directory, request=self.request)
         self.binding = self.session.account_binding()
@@ -59,7 +60,7 @@ class ResetTests(unittest.TestCase):
         if url == USAGE_URL:
             return {"account_id": "synthetic-account", "rate_limit": {"allowed": True,
                 "primary_window": {"limit_window_seconds": 18000, "used_percent": 24, "reset_at": self.now + 1000},
-                "secondary_window": {"limit_window_seconds": 604800, "used_percent": 61, "reset_at": self.now + 100000}}}
+                "secondary_window": {"limit_window_seconds": 604800, "used_percent": self.weekly_used, "reset_at": self.now + 100000}}}
         if url == RESET_CREDITS_URL:
             if self.expire_at_preflight and self.calls.count(url) == 2:
                 self.now += 601
@@ -103,6 +104,87 @@ class ResetTests(unittest.TestCase):
         self.assertEqual(len(self.posts), 1)
         self.assertEqual(self.cards[1]["status"], "available")
         self.assertNotIn("PRIVATE", json.dumps(self.events))
+
+    def test_low_usage_defers_without_spinning_and_later_qualifies(self):
+        self.weekly_used = 19
+        self.assertFalse(self.tick())
+        self.assertEqual(self.posts, [])
+        self.assertIsNone(self.manager.attempt)
+        self.assertEqual(self.manager.next_at, self.now + 300)
+        self.assertEqual(self.events[-1]["reason"], "low_weekly_usage")
+        self.assertFalse(self.tick())
+        self.assertEqual(len(self.events), 1)
+        self.now += 300
+        self.weekly_used = 20
+        self.assertTrue(self.tick())
+        self.assertEqual(len(self.posts), 1)
+
+    def test_missing_or_ambiguous_weekly_usage_skips_but_zero_disables_guard(self):
+        from quota_window.quota import Snapshot, Window
+        for windows in ((), (Window("codex", "secondary", 604800, self.now + 100000, None),),
+                        (Window("codex", "secondary", 604800, self.now + 100000, 90),) * 2):
+            with self.subTest(windows=windows), patch.object(self.session, "_snapshot", return_value=Snapshot(True, True, windows)):
+                self.assertFalse(self.tick())
+                self.assertEqual(self.posts, [])
+                self.assertIsNone(self.manager.attempt)
+        self.assertEqual(self.events[-1]["reason"], "weekly_usage_unavailable")
+        self.manager = ExpiringResets(self.store, self.binding, 900, min_weekly_used_percent=0)
+        self.weekly_used = 0
+        self.assertTrue(self.tick())
+
+    def test_low_usage_never_blocks_confirmation_or_same_key_recovery(self):
+        self.failure = TransportError("synthetic uncertain response")
+        with self.assertRaises(TransportError):
+            self.tick()
+        self.failure = None
+        self.weekly_used = 0
+        self.now += 31
+        self.restored()
+        self.assertTrue(self.tick())
+        self.assertEqual(len(self.posts), 2)
+        self.assertEqual(self.posts[0], self.posts[1])
+        self.now += 5
+        self.assertTrue(self.tick())
+        self.assertEqual(self.manager.attempt["phase"], "verified")
+
+    def test_manual_redemption_does_not_advance_next_card(self):
+        self.cards[0] = self.card("first", 3600)
+        self.assertFalse(self.tick())
+        old_due = self.manager.next_at
+        self.cards.pop(0)
+        self.now = old_due
+        self.assertFalse(self.tick())
+        self.assertEqual(self.posts, [])
+        self.assertGreater(self.manager.next_at, self.now)
+
+    def test_second_card_gets_fresh_usage_check_after_first_reset(self):
+        self.assertTrue(self.tick())
+        self.now += 5
+        self.assertTrue(self.tick())
+        self.now += 1
+        self.cards[1] = self.card("second", 600)
+        self.weekly_used = 1
+        self.assertFalse(self.tick())
+        self.assertEqual(len(self.posts), 1)
+        self.assertEqual(self.manager.attempt["phase"], "verified")
+        self.assertEqual(self.events[-1]["reason"], "low_weekly_usage")
+
+    def test_weekly_guard_configuration_defaults_and_validation(self):
+        path = self.root / "guard-settings.json"
+        settings = create(path, state_dir=self.directory)
+        self.assertEqual(settings.reset_min_weekly_used_percent, 20)
+        value = json.loads(path.read_text())
+        for minimum in (True, -1, 101, None, "20", float("nan")):
+            value["reset_min_weekly_used_percent"] = minimum
+            path.write_text(json.dumps(value))
+            with self.assertRaises(ConfigError):
+                load(path)
+        value.pop("reset_min_weekly_used_percent")
+        path.write_text(json.dumps(value))
+        self.assertEqual(load(path).reset_min_weekly_used_percent, 20)
+        value["reset_min_weekly_used_percent"] = 10
+        path.write_text(json.dumps(value))
+        self.assertEqual(load(path).reset_min_weekly_used_percent, 10)
 
     def test_future_expired_unsupported_and_unknown_expiry_never_redeem(self):
         for mutate in (lambda c: c.update(expires_at=self.card("x", 2000)["expires_at"]),

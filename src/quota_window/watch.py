@@ -11,7 +11,7 @@ from .auth import AccessTokenExpired, AuthError, AuthSession
 from .identity import IdentityError
 from .inference import MODEL, RECIPE, InferenceError
 from .quota import QuotaError
-from .resets import ExpiringResets, ResetError, validate_lead
+from .resets import DEFAULT_MIN_WEEKLY_USED, ExpiringResets, ResetError, validate_lead, validate_min_weekly
 from .schedule import PersistentSchedule, ScheduleError
 from .storage import StateStore, StorageError
 from .transport import TransportError
@@ -171,8 +171,10 @@ def sleep_for(seconds):
         time.sleep(min(60, remaining))
 
 
-def run(directory, *, send=False, once=False, interval=300, reset_before_expiry_seconds=None, emit=None):
+def run(directory, *, send=False, once=False, interval=300, reset_before_expiry_seconds=None,
+        reset_min_weekly_used_percent=DEFAULT_MIN_WEEKLY_USED, emit=None):
     validate_lead(reset_before_expiry_seconds)
+    validate_min_weekly(reset_min_weekly_used_percent)
     if (not isinstance(interval, (int, float)) or isinstance(interval, bool)
             or not math.isfinite(interval) or not 2 <= interval <= 3600):
         raise ScheduleError("Watch interval must be between 2 and 3600 seconds.")
@@ -186,9 +188,11 @@ def run(directory, *, send=False, once=False, interval=300, reset_before_expiry_
         with _termination():
             try:
                 engine = PersistentSchedule(store, binding)
-                resets = ExpiringResets(store, binding, reset_before_expiry_seconds)
+                resets = ExpiringResets(store, binding, reset_before_expiry_seconds,
+                                        min_weekly_used_percent=reset_min_weekly_used_percent)
                 emit({"event": "watcher_started", "version": __version__, "automatic_requests_enabled": send,
-                      "reset_before_expiry_seconds": reset_before_expiry_seconds if send else None})
+                      "reset_before_expiry_seconds": reset_before_expiry_seconds if send else None,
+                      "reset_min_weekly_used_percent": reset_min_weekly_used_percent})
                 _loop(session, engine, resets, health, send=send, once=once, interval=interval, emit=emit)
             except BaseException as error:
                 try:

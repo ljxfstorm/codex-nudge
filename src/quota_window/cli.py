@@ -14,7 +14,7 @@ from .config import ConfigError, absolute_path, create as create_config, load as
 from .diagnostics import collect as collect_diagnostics
 from .identity import IdentityError
 from .quota import QuotaError
-from .resets import ResetError
+from .resets import DEFAULT_MIN_WEEKLY_USED, ResetError
 from .inference import InferenceError
 from .schedule import ScheduleError
 from .service import ServiceError, render as render_service
@@ -110,6 +110,7 @@ def main(argv=None):
             interval = args.interval if args.interval is not None else settings.interval if settings else 300
             reset_lead = args.reset_before_expiry if args.reset_before_expiry is not None else settings.reset_before_expiry_seconds if settings else None
             run_watch(state_dir, send=send, once=args.once, interval=interval, reset_before_expiry_seconds=reset_lead,
+                      reset_min_weekly_used_percent=settings.reset_min_weekly_used_percent if settings else DEFAULT_MIN_WEEKLY_USED,
                       emit=lambda event: print(json.dumps(event, allow_nan=False), flush=True))
             return 0
         if args.command == "login":
@@ -150,7 +151,9 @@ def main(argv=None):
                     count, credits = session.query_reset_credits()
                     lead = settings.reset_before_expiry_seconds if settings else None
                     result["reset_credits"] = {"available_count": count,
-                        "configured_lead_seconds": lead, "credits": [c.preview(lead) for c in credits]}
+                        "configured_lead_seconds": lead,
+                        "configured_min_weekly_used_percent": settings.reset_min_weekly_used_percent if settings else DEFAULT_MIN_WEEKLY_USED,
+                        "credits": [c.preview(lead) for c in credits]}
             if online and local["state"] == "not_logged_in":
                 result["query"] = "not_logged_in"
         print(json.dumps(result, allow_nan=False, indent=2))

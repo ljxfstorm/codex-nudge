@@ -10,7 +10,7 @@ import secrets
 import stat
 
 from .storage import _constant, _object
-from .resets import ResetError, validate_lead
+from .resets import DEFAULT_MIN_WEEKLY_USED, ResetError, validate_lead, validate_min_weekly
 
 
 MAX_BYTES = 65536
@@ -27,6 +27,7 @@ class Settings:
     send: bool = False
     interval: float = 300
     reset_before_expiry_seconds: float | None = None
+    reset_min_weekly_used_percent: float = DEFAULT_MIN_WEEKLY_USED
 
 
 def absolute_path(value, base=None):
@@ -43,7 +44,8 @@ def absolute_path(value, base=None):
 
 
 def _settings(value, base):
-    if (not isinstance(value, dict) or set(value) - {"schema", "state_dir", "client_id", "send", "interval", "reset_before_expiry_seconds"}
+    if (not isinstance(value, dict) or set(value) - {"schema", "state_dir", "client_id", "send",
+            "interval", "reset_before_expiry_seconds", "reset_min_weekly_used_percent"}
             or type(value.get("schema")) is not int or value["schema"] != 1):
         raise ConfigError("Configuration has an unsupported schema or unknown fields.")
     directory = value.get("state_dir")
@@ -64,9 +66,10 @@ def _settings(value, base):
         raise ConfigError("Configuration interval must be between 2 and 3600 seconds.")
     try:
         reset_lead = validate_lead(value.get("reset_before_expiry_seconds"))
+        minimum = validate_min_weekly(value.get("reset_min_weekly_used_percent", DEFAULT_MIN_WEEKLY_USED))
     except ResetError as error:
         raise ConfigError(str(error)) from None
-    return Settings(absolute_path(directory, base), client, send, interval, reset_lead)
+    return Settings(absolute_path(directory, base), client, send, interval, reset_lead, minimum)
 
 
 def load(path):
@@ -94,7 +97,8 @@ def create(path, *, state_dir, client_id=None, send=False, interval=300, reset_b
                           "reset_before_expiry_seconds": reset_before_expiry_seconds}, path.parent)
     data = json.dumps({"schema": 1, "state_dir": str(settings.state_dir), "client_id": settings.client_id,
                        "send": settings.send, "interval": settings.interval,
-                       "reset_before_expiry_seconds": settings.reset_before_expiry_seconds}, indent=2).encode() + b"\n"
+                       "reset_before_expiry_seconds": settings.reset_before_expiry_seconds,
+                       "reset_min_weekly_used_percent": settings.reset_min_weekly_used_percent}, indent=2).encode() + b"\n"
     if len(data) > MAX_BYTES:
         raise ConfigError("Configuration exceeds its size limit.")
     directory = None

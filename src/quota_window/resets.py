@@ -10,6 +10,9 @@ import uuid
 from .transport import TransportError
 
 
+DEFAULT_MIN_WEEKLY_USED = 20
+
+
 class ResetError(Exception):
     """Safe to display; never includes account data or response text."""
 
@@ -28,6 +31,12 @@ def _id(value):
 def validate_lead(value):
     if value is not None and (not _number(value) or not 60 <= value <= 86400):
         raise ResetError("Reset lead time must be null or 60..86400 seconds.")
+    return value
+
+
+def validate_min_weekly(value):
+    if not _number(value) or value > 100:
+        raise ResetError("Minimum weekly usage must be between 0 and 100 percent.")
     return value
 
 
@@ -94,8 +103,10 @@ def _windows(snapshot):
 class ExpiringResets:
     """One durable redemption under the same lease as the inference schedule."""
 
-    def __init__(self, store, binding, lead):
+    def __init__(self, store, binding, lead, *, min_weekly_used_percent=DEFAULT_MIN_WEEKLY_USED):
         self.store, self.lead = store, validate_lead(lead)
+        self.min_weekly_used = validate_min_weekly(min_weekly_used_percent)
+        self._last_skip = None
         saved = store.read("resets.json")
         self.data = saved if saved is not None else {"schema": 1, "binding": binding, "attempt": None}
         if (type(self.data.get("schema")) is not int or self.data["schema"] != 1
@@ -130,6 +141,27 @@ class ExpiringResets:
 
     def _save(self):
         self.store.write("resets.json", self.data)
+
+    def _usage_allows(self, snapshot, credit, at, emit):
+        if self.min_weekly_used == 0:
+            return True
+        windows = [w for w in snapshot.windows if w.bucket == "codex" and w.duration_seconds == 604800]
+        used = windows[0].used_percent if len(windows) == 1 else None
+        known = _number(used) and used <= 100 and snapshot.account_matches is True
+        if known and used >= self.min_weekly_used:
+            self._last_skip = None
+            return True
+        # Keep observing until expiry without repeatedly waking on a past due time.
+        self.next_at = min(credit.expires_at, at + 300)
+        reason = "low_weekly_usage" if known else "weekly_usage_unavailable"
+        key = (credit.id, reason)
+        if key != self._last_skip:
+            emit({"event": "reset_deferred", "reason": reason,
+                  "weekly_used_percent": used if known else None,
+                  "minimum_weekly_used_percent": self.min_weekly_used,
+                  "expires_at": credit.expires_at})
+            self._last_skip = key
+        return False
 
     def tick(self, session, schedule, *, send, emit):
         """Return True while ordinary inference must wait for reset recovery."""
@@ -192,6 +224,8 @@ class ExpiringResets:
                 return None
             if self.pending and current.expires_at != self.attempt["expires_at"]:
                 raise ResetError("Pending reset expiry changed; preserve the original intent.")
+            if not self.pending and not self._usage_allows(snapshot, current, at, emit):
+                return None
             if not self.pending:
                 self.data["attempt"] = {"phase": "sending", "credit_id": chosen,
                     "expires_at": current.expires_at, "redeem_request_id": str(uuid.uuid4()),

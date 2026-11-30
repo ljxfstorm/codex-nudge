@@ -25,6 +25,21 @@ class CliTests(unittest.TestCase):
             code = main(["--state-dir", str(directory), *args])
         return code, out.getvalue(), err.getvalue()
 
+    def test_weekly_guard_setting_reaches_watch_and_diagnostics(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "settings.json"
+            create(path, state_dir=Path(root) / "state")
+            value = json.loads(path.read_text())
+            value["reset_min_weekly_used_percent"] = 10
+            path.write_text(json.dumps(value))
+            with patch("quota_window.cli.run_watch") as run:
+                self.assertEqual(main(["--config", str(path), "watch", "--send"]), 0)
+            self.assertEqual(run.call_args.kwargs["reset_min_weekly_used_percent"], 10)
+            out = StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(main(["--config", str(path), "diagnostics"]), 0)
+            self.assertEqual(json.loads(out.getvalue())["configuration"]["reset_min_weekly_used_percent"], 10)
+
     def test_missing_state_observation_is_offline_and_does_not_create_files(self):
         with tempfile.TemporaryDirectory() as root, patch("quota_window.auth.request_json") as request:
             directory = Path(root) / "absent"
