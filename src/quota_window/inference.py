@@ -4,10 +4,10 @@ from http.client import HTTPException
 import json
 import time
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, build_opener
+from urllib.request import HTTPSHandler, Request, build_opener
 import uuid
 
-from .transport import NoRedirect, TransportError, _decode, _http_error
+from .transport import NoRedirect, TransportError, _decode, _http_error, tls_context
 
 
 ENDPOINT = "https://chatgpt.com/backend-api/codex/responses"
@@ -142,7 +142,7 @@ def post_once(access_token, account_id):
         "User-Agent": "codex_cli_rs/0.163.0", "Originator": "codex_cli_rs", "Version": "0.163.0",
         "session-id": str(uuid.uuid4()), "x-openai-internal-codex-responses-lite": "true"})
     try:
-        with build_opener(NoRedirect()).open(request, timeout=15) as response:
+        with build_opener(NoRedirect(), HTTPSHandler(context=tls_context())).open(request, timeout=15) as response:
             content_type = response.headers.get("Content-Type")
             # The verified backend Lite route can omit Content-Type. Missing
             # metadata is tolerated only for HTTP 200; the body must still pass

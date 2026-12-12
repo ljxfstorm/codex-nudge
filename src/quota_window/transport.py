@@ -1,14 +1,16 @@
 """Bounded OpenAI JSON requests with no redirects or automatic retries."""
 
 from email.utils import parsedate_to_datetime
+from functools import lru_cache
 from http.client import HTTPException
 import json
 import math
 import re
+import ssl
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 
 MAX_RESPONSE_BYTES = 1024 * 1024
@@ -31,6 +33,16 @@ class TransportError(Exception):
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+@lru_cache(maxsize=1)
+def tls_context():
+    # Keep the default HTTPS verification and HTTP/1.1 negotiation settings.
+    context = ssl.create_default_context()
+    context.set_alpn_protocols(["http/1.1"])
+    if context.post_handshake_auth is not None:
+        context.post_handshake_auth = True
+    return context
 
 
 def _object(pairs):
@@ -120,7 +132,7 @@ def request_json(url, *, body=None, form=False, access_token=None, account_id=No
     except (ValueError, TypeError, RecursionError):
         raise TransportError("Request arguments could not be encoded.", retryable=False) from None
     try:
-        with build_opener(NoRedirect()).open(request, timeout=timeout) as response:
+        with build_opener(NoRedirect(), HTTPSHandler(context=tls_context())).open(request, timeout=timeout) as response:
             data = response.read(MAX_RESPONSE_BYTES + 1)
     except HTTPError as error:
         raise _http_error(error) from None

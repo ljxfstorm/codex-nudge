@@ -1,6 +1,6 @@
 # 认证与恢复
 
-工具拥有自己的私有目录，不读取 Codex、SIWC 或其他程序的凭据，也不调用它们的进程。每次认证操作由 `StateStore` 持有进程锁，覆盖读取、写入意图、网络请求和结果落盘，避免并发消费一次性授权码或 refresh token。存储使用原子替换和 fsync；HTTP 不自动重试或跟随重定向。
+工具拥有自己的私有目录，不读取 Codex、SIWC 或其他程序的凭据，也不调用它们的进程。每次认证操作由 `StateStore` 持有进程锁，覆盖读取、写入意图、网络请求和结果落盘，避免并发消费一次性授权码或 refresh token。存储使用原子替换和 fsync；HTTP 不自动重试或跟随重定向。JSON 请求和推理请求按进程共享一个首次使用时创建的 TLS 上下文，沿用系统信任库和主机名校验。
 
 `identity.py` 用 PyJWT 及其 crypto 依赖验证 ID token 的签名、issuer、audience、有效期和初次登录的 nonce。密钥地址限于可信 issuer。使用成熟验签库，避免自行实现密码学；其余 HTTP、存储、CLI 使用标准库。access token 不作为身份声明来源，其中未验证的 exp 仅作到期提示。
 

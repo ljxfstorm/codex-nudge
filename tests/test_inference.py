@@ -1,11 +1,12 @@
 from email.message import Message
 import io
 import json
+import ssl
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
-from quota_window import inference
+from quota_window import inference, transport
 from quota_window.transport import TransportError
 
 
@@ -28,6 +29,23 @@ def stream(event):
 
 
 class InferenceTests(unittest.TestCase):
+    def test_json_and_inference_share_one_verified_tls_context(self):
+        transport.tls_context.cache_clear()
+        self.addCleanup(transport.tls_context.cache_clear)
+        with patch.object(transport.ssl, "create_default_context", wraps=ssl.create_default_context) as create, \
+                patch.object(transport, "build_opener") as json_opener, \
+                patch.object(inference, "build_opener") as inference_opener:
+            create.assert_not_called()
+            json_opener.return_value.open.return_value = io.BytesIO(b"{}")
+            transport.request_json("https://chatgpt.com/backend-api/wham/usage")
+            inference_opener.return_value.open.return_value = stream(terminal())
+            inference.post_once("SYNTHETIC_ACCESS", "synthetic-account")
+            create.assert_called_once_with()
+            context = json_opener.call_args.args[1]._context
+            self.assertIs(inference_opener.call_args.args[1]._context, context)
+            self.assertTrue(context.check_hostname)
+            self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+
     def test_fixed_recipe_and_one_post_have_no_history_or_tool_definitions(self):
         with patch.object(inference, "build_opener") as build:
             build.return_value.open.return_value = stream(terminal())
