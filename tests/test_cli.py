@@ -132,9 +132,11 @@ class CliTests(unittest.TestCase):
             self.assertEqual(self.invoke("unused", "watch", "--once")[0], 0)
             self.assertFalse(run.call_args.kwargs["send"])
             self.assertTrue(run.call_args.kwargs["once"])
-            self.assertEqual(self.invoke("unused", "watch", "--send", "--interval", "60")[0], 0)
+            self.assertEqual(self.invoke("unused", "watch", "--send", "--interval", "60",
+                                         "--status-file", "/run/test/status.json")[0], 0)
             self.assertTrue(run.call_args.kwargs["send"])
             self.assertEqual(run.call_args.kwargs["interval"], 60)
+            self.assertEqual(str(run.call_args.kwargs["status_file"]), "/run/test/status.json")
 
     def configured(self, config, *args, state_dir=None):
         out, err = StringIO(), StringIO()

@@ -81,6 +81,12 @@ journalctl --user -u codex-nudge.service -f
 
 持续 watch 的普通额度与凭据验证 GET 遇到临时网络/5xx 错误时，依次等待 5、15、45 秒，最多额外尝试 3 次；429 每次至少等待 300 秒。可重试 GET 的 `Retry-After` 支持秒数和 HTTP 日期，等待取服务端要求与本地退避的较大值；最后一次失败仍先等待该响应指定的时间，再由 systemd 等待 300 秒重启。等待不跨手动重启保留。`--once` 不等待重试，发送前预检失败交给下次进程重新观测；认证、协议和状态错误停止。停止并禁用用 `systemctl --user disable --now codex-nudge.service`。更新代码前先停止服务，切换到目标 tag，执行 `uv sync --locked`，重新生成服务文件，再启动；移动仓库或环境也需重新生成。
 
+### 只读共享诊断
+
+在现有 watch 命令后追加 `--status-file /run/codex-nudge/status.json`，即可在每次健康状态更新时原子写入脱敏的 diagnostics 报告。默认不导出。请在私有状态目录之外准备专用目录，由服务用户持有，组和其他用户不可写。systemd 可用 `RuntimeDirectory=codex-nudge` 和 `RuntimeDirectoryMode=0750`，将授权读者加入服务组。快照权限为 `0640`，私有文件权限不变。无需额外网络请求。
+
+报告中的时间判断只在生成时有效。读取时请比较当前时间与 `generated_at`、`watcher.runtime.next_action_at`，并通过 systemd 确认服务存活。导出失败时保留旧快照并记录 `status_export_failed`，不打断调度。systemd 默认在服务停止时清理运行目录。
+
 ## 恢复与反馈
 
 凭据到期可显式 `login --refresh`。发送模式的 watcher 会对已保存的 `verification_pending` 凭据自动恢复 GET 验证，也可显式 `login --verify`；只读 watch 仍要求显式验证。等待回调时使用 `login --resume`。授权交换或续期结果不明时，用 `login --reauthorize` 重新授权，保留配置中的同一 client ID。推理结果不明时保留状态，不通过删除记录强制重试；具体阶段见[架构与恢复](docs/architecture.md)。

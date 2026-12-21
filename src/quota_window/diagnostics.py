@@ -1,10 +1,14 @@
 """Offline, allowlisted observations for shareable bug reports."""
 
 from importlib.metadata import PackageNotFoundError, version
+import json
 import math
+import os
 import platform
 from pathlib import Path
 import re
+import stat
+import tempfile
 import time
 
 from . import __version__
@@ -166,3 +170,35 @@ def collect(directory, *, settings=None):
                               "http_status": status if type(status) is int and 100 <= status <= 599 else None,
                               "content_type": safe_content_type(failure.get("content_type"))}
     return report
+
+
+def publish_status(path, directory, *, settings=None):
+    """Publish only the diagnostics projection, never a private record."""
+    path = Path(path)
+    parent = path.parent.lstat()
+    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid()
+            or parent.st_mode & 0o022 or path.parent.resolve().is_relative_to(Path(directory).resolve())):
+        raise ValueError("Use a dedicated, owner-controlled status directory outside private state.")
+    try:
+        target = path.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        if (not stat.S_ISREG(target.st_mode) or target.st_uid != os.getuid()
+                or stat.S_IMODE(target.st_mode) != 0o640 or target.st_size > 65536):
+            raise ValueError("Refusing to replace an unrelated file.")
+        previous = json.loads(path.read_bytes())
+        if not isinstance(previous, dict) or "generated_at" not in previous or "watcher" not in previous:
+            raise ValueError("Expected a previous status report.")
+
+    report = collect(directory, settings=settings)
+    report["generated_at"] = time.time()
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as stream:
+        try:
+            json.dump(report, stream, allow_nan=False)
+            stream.write("\n")
+            stream.flush()
+            os.fchmod(stream.fileno(), 0o640)
+            os.replace(stream.name, path)
+        finally:
+            Path(stream.name).unlink(missing_ok=True)

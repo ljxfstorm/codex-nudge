@@ -75,6 +75,51 @@ class WatchTests(unittest.TestCase):
             raise TransportError("uncertain inference")
         return USAGE.copy()
 
+    def test_status_file_is_redacted_and_group_readable_after_replacement(self):
+        path = self.directory.parent / "status.json"
+        old = os.umask(0o077)
+        try:
+            watch.run(self.directory, once=True, status_file=path)
+            with path.open() as previous:
+                self.now += 30
+                watch.run(self.directory, once=True, status_file=path)
+                self.assertNotEqual(os.fstat(previous.fileno()).st_ino, path.stat().st_ino)
+        finally:
+            os.umask(old)
+        report = json.loads(path.read_text())
+        self.assertEqual(report.pop("generated_at"), self.now)
+        self.assertEqual(report, collect(self.directory))
+        self.assertNotIn("synthetic", path.read_text().lower())
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+        self.assertEqual((self.directory / "credentials.json").stat().st_mode & 0o777, 0o600)
+        self.assertEqual((self.gets, self.sent), (2, 0))
+
+    def test_status_export_failure_preserves_previous_report_and_polling(self):
+        path = self.directory.parent / "status.json"
+        watch.run(self.directory, once=True, status_file=path)
+        previous = path.read_bytes()
+        with patch("quota_window.diagnostics.json.dump", side_effect=OSError("private error")):
+            watch.run(self.directory, once=True, status_file=path, emit=self.events.append)
+        self.assertEqual(path.read_bytes(), previous)
+        self.assertEqual(set(path.parent.iterdir()), {path, self.directory})
+        self.assertEqual([e for e in self.events if e["event"] == "status_export_failed"],
+                         [{"event": "status_export_failed"}])
+        self.assertEqual(self.gets, 2)
+
+    def test_status_export_refuses_private_state_and_symlinks(self):
+        link = self.directory.parent / "link"
+        credentials = self.directory / "credentials.json"
+        link.symlink_to(credentials)
+        original = credentials.read_bytes()
+        other = self.directory.parent / "other.json"
+        other.write_text("{}")
+        other.chmod(0o640)
+        for target in (link, credentials, other, self.directory / "unrelated.json"):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                watch.publish_status(target, self.directory)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(credentials.read_bytes(), original)
+
     def saved(self):
         return json.loads((self.directory / "watch/schedule.json").read_text())
 

@@ -56,6 +56,7 @@ def _parser():
     commands.add_parser("diagnostics", help="print an offline, redacted JSON report; no credentials or raw logs")
     watch = commands.add_parser("watch", help="observe five-hour windows using configuration or explicit mode")
     _send_options(watch)
+    watch.add_argument("--status-file", type=absolute_path, help="atomically publish redacted diagnostics (0640) in a dedicated directory")
     watch.add_argument("--once", action="store_true", help="take one observation and send at most once; verification may need later runs")
     watch.add_argument("--interval", type=float, help="normal polling seconds (2..3600); defaults to configuration or 300")
     watch.add_argument("--reset-before-expiry", type=float, help="explicitly enable expiring reset redemption (60..86400 seconds); requires send mode")
@@ -109,7 +110,7 @@ def main(argv=None):
             send = args.send if args.send is not None else settings.send if settings else False
             interval = args.interval if args.interval is not None else settings.interval if settings else 300
             reset_lead = args.reset_before_expiry if args.reset_before_expiry is not None else settings.reset_before_expiry_seconds if settings else None
-            run_watch(state_dir, send=send, once=args.once, interval=interval, reset_before_expiry_seconds=reset_lead,
+            run_watch(state_dir, status_file=args.status_file, settings=settings, send=send, once=args.once, interval=interval, reset_before_expiry_seconds=reset_lead,
                       reset_min_weekly_used_percent=settings.reset_min_weekly_used_percent if settings else DEFAULT_MIN_WEEKLY_USED,
                       emit=lambda event: print(json.dumps(event, allow_nan=False), flush=True))
             return 0

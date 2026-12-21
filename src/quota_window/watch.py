@@ -8,6 +8,7 @@ import time
 
 from . import __version__
 from .auth import AccessTokenExpired, AuthError, AuthSession
+from .diagnostics import publish_status
 from .identity import IdentityError
 from .inference import MODEL, RECIPE, InferenceError
 from .quota import QuotaError
@@ -63,7 +64,8 @@ def _failure(error):
 class _Health:
     """One bounded record of the last runtime state, independent of inference intent."""
 
-    def __init__(self, store, send):
+    def __init__(self, store, send, publish=None):
+        self.publish = publish
         self.store = store
         try:
             previous = store.read("health.json") or {}
@@ -88,6 +90,8 @@ class _Health:
     def update(self, **fields):
         self.data.update(fields, updated_at=time.time())
         self.store.write("health.json", self.data)
+        if self.publish:
+            self.publish()
 
     def stop(self, error=None):
         reason = _failure(error)["kind"] if error is not None else "completed"
@@ -172,7 +176,7 @@ def sleep_for(seconds):
 
 
 def run(directory, *, send=False, once=False, interval=300, reset_before_expiry_seconds=None,
-        reset_min_weekly_used_percent=DEFAULT_MIN_WEEKLY_USED, emit=None):
+        reset_min_weekly_used_percent=DEFAULT_MIN_WEEKLY_USED, emit=None, status_file=None, settings=None):
     validate_lead(reset_before_expiry_seconds)
     validate_min_weekly(reset_min_weekly_used_percent)
     if (not isinstance(interval, (int, float)) or isinstance(interval, bool)
@@ -184,7 +188,21 @@ def run(directory, *, send=False, once=False, interval=300, reset_before_expiry_
     # A separate lease leaves the credential lock available to status/login
     # while sleeping. Every watcher for this account uses the same subdirectory.
     with StateStore(session.directory / "watch") as store:
-        health = _Health(store, send)
+        failed = False
+
+        def publish():
+            nonlocal failed
+            try:
+                publish_status(status_file, session.directory, settings=settings)
+            except Exception:
+                # Optional reporting must never interrupt a pending operation.
+                if not failed:
+                    emit({"event": "status_export_failed"})
+                failed = True
+            else:
+                failed = False
+
+        health = _Health(store, send, publish if status_file else None)
         with _termination():
             try:
                 engine = PersistentSchedule(store, binding)
