@@ -78,15 +78,16 @@ def load(path):
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(descriptor, "rb") as stream:
             info = os.fstat(stream.fileno())
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                    or info.st_mode & 0o077 or info.st_size > MAX_BYTES):
-                raise ConfigError("Configuration must be a private regular file owned by the current user.")
+            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
+                raise ConfigError("Configuration must be a regular file within the size limit.")
+            if info.st_mode & 0o037:
+                raise ConfigError("Only group read access may be shared on the configuration file (0600 or 0640).")
             data = stream.read(MAX_BYTES + 1)
         if len(data) > MAX_BYTES:
             raise ConfigError("Configuration exceeds its size limit.")
         value = json.loads(data, object_pairs_hook=_object, parse_constant=_constant)
     except (OSError, ValueError, RecursionError):
-        raise ConfigError("Cannot read a valid private configuration file.") from None
+        raise ConfigError("Cannot read a valid configuration file.") from None
     return _settings(value, path.parent)
 
 

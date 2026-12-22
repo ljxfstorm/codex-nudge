@@ -65,6 +65,19 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             load(self.path)
 
+    def test_group_readable_config_can_be_managed_by_another_user(self):
+        self.write({"schema": 1, "state_dir": "state"})
+        self.path.chmod(0o640)
+        with patch("quota_window.config.os.getuid", return_value=self.path.stat().st_uid + 1):
+            self.assertEqual(load(self.path).state_dir, self.root / "state")
+
+    def test_group_read_is_the_only_allowed_shared_permission(self):
+        self.write({"schema": 1, "state_dir": "state"})
+        for mode in (0o660, 0o650, 0o644, 0o642, 0o641):
+            self.path.chmod(mode)
+            with self.subTest(mode=oct(mode)), self.assertRaises(ConfigError):
+                load(self.path)
+
     def test_public_directory_fifo_and_oversized_files_are_rejected(self):
         self.write({"schema": 1, "state_dir": "state"})
         self.path.chmod(0o644)
