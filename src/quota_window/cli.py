@@ -54,7 +54,7 @@ def _parser():
     doctor = commands.add_parser("doctor", help="diagnose local readiness; offline by default")
     doctor.add_argument("--online", action="store_true", help="also verify quota with a GET; never refresh")
     commands.add_parser("diagnostics", help="print an offline, redacted JSON report; no credentials or raw logs")
-    watch = commands.add_parser("watch", help="observe five-hour windows using configuration or explicit mode")
+    watch = commands.add_parser("watch", help="observe five-hour or weekly-only windows using configuration or explicit mode")
     _send_options(watch)
     watch.add_argument("--status-file", type=absolute_path, help="atomically publish redacted diagnostics (0640) in a dedicated directory")
     watch.add_argument("--once", action="store_true", help="take one observation and send at most once; verification may need later runs")

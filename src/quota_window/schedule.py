@@ -1,4 +1,4 @@
-"""Persistent classification of one ordinary Codex five-hour window."""
+"""Persistent classification of one ordinary Codex quota window."""
 
 import math
 import time
@@ -7,7 +7,7 @@ import uuid
 from .inference import InferenceError, usage_counts
 
 
-DURATION = 18000
+LEGACY_DURATION = 18000
 GRACE = 5
 CONFIRM = 2
 RESET_JITTER = 2
@@ -39,6 +39,10 @@ class Schedule:
                 or not isinstance(binding, str) or len(binding) != 64
                 or (value.get("observed_at") is not None and not _number(value["observed_at"]))):
             raise ScheduleError("Schedule version or account binding is invalid; preserve state.")
+        # Records written before weekly support always describe a 5h window.
+        self.duration = value.get("duration_seconds", LEGACY_DURATION)
+        if self.duration not in (18000, 604800):
+            raise ScheduleError("Unsupported saved window duration; preserve state.")
         window = value.get("window")
         if window is not None:
             if (not isinstance(window, dict) or window.get("phase") not in
@@ -64,7 +68,7 @@ class Schedule:
                 raise ScheduleError("Saved inference result is invalid; preserve state.")
             usage_counts(attempt.get("usage"))
             if ((attempt["phase"] == "verified") != (len(samples) == 2)
-                    or any(not attempt["started_at"] - 10 <= s["reset"] - DURATION <= attempt["finished_at"] + 10
+                    or any(not attempt["started_at"] - 10 <= s["reset"] - self.duration <= attempt["finished_at"] + 10
                            for s in samples)
                     or samples and samples[0]["at"] < attempt["finished_at"] + 5
                     or len(samples) == 2 and (abs(samples[1]["reset"] - samples[0]["reset"]) > RESET_JITTER
@@ -79,11 +83,17 @@ class Schedule:
             raise ScheduleError("Wall clock moved backwards; automatic sending is stopped.")
         if snapshot.account_matches is not True:
             raise ScheduleError("Quota account has not been confirmed; no inference permitted.")
-        window = snapshot.five_hour_window()
+        window = snapshot.wake_window()
         if (window is None or not _number(window.resets_at) or window.resets_at <= 0 or not _number(window.used_percent)
-                or not 0 <= window.used_percent <= 100 or window.resets_at > now + DURATION + 30):
-            raise ScheduleError("An unambiguous ordinary five-hour window with valid data is required.")
-        self.data["observed_at"] = now
+                or not 0 <= window.used_percent <= 100 or window.resets_at > now + window.duration_seconds + 30):
+            raise ScheduleError("An unambiguous ordinary quota window with valid data is required.")
+        if window.duration_seconds != self.duration:
+            attempt = self.data["attempt"]
+            if attempt and attempt["phase"] != "verified":
+                raise ScheduleError("Window changed during inference verification; preserve state.")
+            self.duration = window.duration_seconds
+            self.data.update(window=None, attempt=None)
+        self.data.update(observed_at=now, duration_seconds=self.duration)
         return window
 
     def observe(self, snapshot, started, now):
@@ -101,7 +111,7 @@ class Schedule:
                 return "active_window"
             if reset == window["deadline"] or now >= window["deadline"]:
                 return "await_boundary"
-        anchor = reset - DURATION
+        anchor = reset - self.duration
         if reset > now and (current.used_percent > 0 or anchor < started - 5):
             window.update(phase="armed", deadline=reset)
             window.pop("candidate", None)
@@ -110,6 +120,7 @@ class Schedule:
             window["phase"] = "await_refresh"
             window.pop("candidate", None)
             return "await_refresh"
+        window["deadline"] = reset
         previous = window.get("candidate")
         if previous and now - previous["at"] >= CONFIRM:
             elapsed, movement = now - previous["at"], reset - previous["reset"]
@@ -118,7 +129,7 @@ class Schedule:
                 window.pop("candidate", None)
                 return "stable_window"
             uncertainty = 5 + now - started + previous["at"] - previous["query_started"]
-            old_anchor = previous["reset"] - DURATION
+            old_anchor = previous["reset"] - self.duration
             if (movement > 0 and abs(movement - elapsed) <= uncertainty
                     and started - 5 <= anchor <= now + 5
                     and previous["query_started"] - 5 <= old_anchor <= previous["at"] + 5):
@@ -133,7 +144,10 @@ class Schedule:
 
     def prepare(self, snapshot, started, now):
         """A final GET must still look idle; another client's activity cancels."""
+        duration = self.duration
         current = self._window(snapshot, started, now)
+        if current.duration_seconds != duration:
+            return False
         window = self.data["window"]
         attempt = self.data["attempt"]
         if attempt and attempt["phase"] != "verified":
@@ -141,7 +155,7 @@ class Schedule:
         if not window or window["phase"] != "ready":
             raise ScheduleError("Two observations have not confirmed an idle window.")
         candidate = window["candidate"]
-        anchor = current.resets_at - DURATION
+        anchor = current.resets_at - self.duration
         if (snapshot.ordinary_usage_allowed is not True or current.used_percent != 0
                 or not started - 5 <= anchor <= now + 5
                 or current.resets_at < candidate["reset"]
@@ -171,7 +185,7 @@ class Schedule:
             due = max(due, samples[-1]["at"] + CONFIRM)
         if now < due:
             return "await_verification"
-        anchor = current.resets_at - DURATION
+        anchor = current.resets_at - self.duration
         if (not attempt["started_at"] - 10 <= anchor <= attempt["finished_at"] + 10
                 or current.resets_at <= now or samples and abs(current.resets_at - samples[0]["reset"]) > RESET_JITTER):
             attempt["phase"] = "blocked"

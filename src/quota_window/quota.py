@@ -36,6 +36,15 @@ class Snapshot:
     ordinary_usage_allowed: bool | None
     windows: tuple[Window, ...]
 
+    def wake_window(self):
+        short = self.five_hour_window()
+        if short is not None:
+            return short
+        ordinary = [w for w in self.windows if w.bucket == "codex"]
+        if len(ordinary) == 1 and ordinary[0].duration_seconds == 604800:
+            return ordinary[0]
+        return None
+
     def five_hour_window(self, bucket="codex"):
         matches = [w for w in self.windows if w.bucket == bucket and w.duration_seconds == 18000]
         if len(matches) > 1:
@@ -78,5 +87,7 @@ def parse_snapshot(value, expected_account):
     for item in additional if isinstance(additional, list) else []:
         if isinstance(item, dict):
             bucket = item.get("metered_feature")
-            add(bucket if isinstance(bucket, str) and bucket else None, item.get("rate_limit"))
+            # Additional limits cannot impersonate the ordinary quota bucket.
+            add(bucket if isinstance(bucket, str) and bucket and bucket != "codex" else None,
+                item.get("rate_limit"))
     return Snapshot(matches, allowed if isinstance(allowed, bool) else None, tuple(windows))

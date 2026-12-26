@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "codex-nudge"
 dynamic = ["version"]
-description = "Observe Codex quota windows and explicitly wake idle five-hour windows"
+description = "Observe Codex quota windows and explicitly wake idle five-hour or weekly-only windows"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"

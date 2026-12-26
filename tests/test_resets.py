@@ -351,6 +351,37 @@ class ResetTests(unittest.TestCase):
         with self.assertRaises(ResetError):
             self.restored()
 
+    def test_weekly_only_watch_defers_then_redeems_and_verifies_one_credit(self):
+        self.store.__exit__()
+        def request(url, **kwargs):
+            data = self.request(url, **kwargs)
+            if url == USAGE_URL:
+                limits = data["rate_limit"]
+                limits["primary_window"] = limits.pop("secondary_window")
+            elif url == RESET_CREDITS_URL + "/consume":
+                data["windows_reset"] = 1
+            return data
+
+        session = AuthSession(self.directory, request=request)
+        def poll():
+            watch.run(self.directory, send=True, once=True, reset_before_expiry_seconds=900,
+                      emit=self.events.append)
+
+        with patch.object(watch, "AuthSession", return_value=session):
+            self.weekly_used = 19
+            poll()
+            self.assertEqual(self.posts, [])
+            self.assertEqual(self.events[-1]["event"], "reset_deferred")
+            self.now += 300
+            self.weekly_used = 20
+            poll()
+            self.now += 5
+            self.weekly_used = 0
+            poll()
+        self.assertEqual([body["credit_id"] for body in self.posts], ["first"])
+        self.assertEqual(self.events[-1]["event"], "reset_verified")
+        self.assertEqual(self.events[-1]["windows_reset"], 1)
+
     def test_watch_readonly_override_and_due_reset_priority(self):
         self.store.__exit__()
         with patch.object(watch, "AuthSession", return_value=self.session):

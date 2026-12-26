@@ -279,6 +279,69 @@ class WatchTests(unittest.TestCase):
             self.run_once()
         self.assertEqual(self.sent, 0)
 
+    def test_weekly_early_reset_wakes_once_and_verifies_across_restarts(self):
+        def query(*args, **kwargs):
+            used = 44 if self.now == 100 else 0
+            reset = 5000 if used else (self.anchor or self.now) + 604800
+            return {"account_id": "synthetic-account", "rate_limit": {"allowed": True,
+                "primary_window": {"limit_window_seconds": 604800, "used_percent": used, "reset_at": reset}}}
+
+        with patch.object(auth, "request_json", side_effect=query):
+            for self.now in (100, 400, 402, 408, 438, 740):
+                self.run_once()
+        self.assertEqual(self.sent, 1)
+        self.assertEqual(self.saved()["attempt"]["phase"], "verified")
+        self.assertEqual(self.saved()["duration_seconds"], 604800)
+        self.assertEqual(self.health()["weekly_reset_at"], 605202)
+        self.assertFalse(self.health()["automatic_resets_enabled"])
+
+    def test_continuous_weekly_poll_detects_early_reset_without_credits(self):
+        def query(url, **kwargs):
+            if url == auth.RESET_CREDITS_URL:
+                return {"available_count": 0, "credits": []}
+            self.assertEqual(url, auth.USAGE_URL)
+            active = self.now < 400
+            reset = 5000 if active else (self.anchor or self.now) + 604800
+            return {"account_id": "synthetic-account", "rate_limit": {"allowed": True,
+                "primary_window": {"limit_window_seconds": 604800, "used_percent": 44 if active else 0,
+                                   "reset_at": reset}}}
+
+        delays = []
+        def sleep(delay):
+            delays.append(delay)
+            if len(delays) == 5:
+                raise watch._Terminated()
+            self.now += delay
+
+        with patch.object(auth, "request_json", side_effect=query), patch.object(watch, "sleep_for", side_effect=sleep):
+            watch.run(self.directory, send=True, reset_before_expiry_seconds=900, emit=self.events.append)
+        self.assertTrue(self.health()["automatic_resets_enabled"])
+        self.assertEqual(delays, [300, 2, 5, 30, 300])
+        self.assertEqual(self.sent, 1)
+        self.assertEqual(self.saved()["attempt"]["phase"], "verified")
+        change = next(e for e in self.events if e["event"] == "confirming_reset")
+        self.assertEqual(change["previous"]["remaining_percent"], 56)
+        self.assertEqual(change["remaining_percent"], 100)
+
+    def test_read_only_weekly_snapshot_does_not_need_a_five_hour_window(self):
+        data = {"account_id": "synthetic-account", "rate_limit": {"primary_window": {
+            "limit_window_seconds": 604800, "used_percent": 44, "reset_at": 5000}}}
+        with patch.object(auth, "request_json", return_value=data) as query:
+            watch.run(self.directory, once=True, emit=self.events.append)
+        query.assert_called_once()
+        self.assertEqual(self.events[-1]["remaining_percent"], 56)
+        self.assertEqual(self.health()["weekly_reset_at"], 5000)
+        self.assertEqual(self.sent, 0)
+
+    def test_weekly_only_requires_valid_unambiguous_account_window(self):
+        valid = {"limit_window_seconds": 604800, "used_percent": 44, "reset_at": 5000}
+        for account, window, other in [("wrong", valid, None), ("synthetic-account", valid, valid),
+                ("synthetic-account", dict(valid, reset_at=None), None),
+                ("synthetic-account", dict(valid, used_percent=101), None)]:
+            data = {"account_id": account, "rate_limit": {"primary_window": window, "secondary_window": other}}
+            with patch.object(auth, "request_json", return_value=data), self.assertRaises((ScheduleError, auth.AuthError)):
+                watch.run(self.directory, once=True)
+
     def test_wait_logs_are_hourly_but_health_and_queries_still_update(self):
         class Finished(Exception):
             pass

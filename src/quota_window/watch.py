@@ -232,18 +232,23 @@ class _ObservationLog:
         self.previous = None
         self.last_at = None
         self.last_reset = None
+        self.sample = None
 
     def observe(self, snapshot, decision, now, send):
-        window = snapshot.five_hour_window()
+        window = snapshot.wake_window()
         active = decision in {"active_window", "stable_window", "await_boundary"}
-        key = ("active" if active else decision, snapshot.ordinary_usage_allowed,
+        key = (window.duration_seconds, "active" if active else decision, snapshot.ordinary_usage_allowed,
                window.used_percent == 100)
         changed_reset = active and self.last_reset is not None and abs(window.resets_at - self.last_reset) > 1
         important = decision in {"verification_sample", "fixed_reset_observed"}
-        if (self.once or important or key != self.previous or changed_reset
+        current = {"at": now, "reset_at": window.resets_at, "remaining_percent": window.remaining_percent}
+        previous = self.sample if self.previous and self.previous[0] == window.duration_seconds else None
+        self.sample = current
+        restored = previous and current["remaining_percent"] > previous["remaining_percent"]
+        if (self.once or important or restored or key != self.previous or changed_reset
                 or self.last_at is None or now - self.last_at >= 3600):
-            self.emit({"event": decision, "at": now, "automatic_requests_enabled": send,
-                       "reset_at": window.resets_at, "remaining_percent": window.remaining_percent,
+            self.emit({"event": decision, **current, "automatic_requests_enabled": send,
+                       "duration_seconds": window.duration_seconds, "previous": previous,
                        "ordinary_usage_allowed": snapshot.ordinary_usage_allowed})
             self.previous, self.last_at, self.last_reset = key, now, window.resets_at
 
@@ -263,6 +268,12 @@ def _loop(session, engine, resets, health, *, send, once, interval, emit):
             continue
         decision = engine.observe(snapshot, started, now)
         observations.observe(snapshot, decision, now, send)
+        window = snapshot.wake_window()
+        weekly = window.duration_seconds == 604800
+        if weekly or health.data.get("weekly_reset_at") is not None:
+            health.update(weekly_reset_at=window.resets_at if weekly else None,
+                          weekly_remaining_percent=window.remaining_percent if weekly else None,
+                          automatic_resets_enabled=send and resets.lead is not None)
         reset_wait = resets.tick(session, engine, send=send, emit=emit)
         if not reset_wait and decision == "idle_window" and send and snapshot.ordinary_usage_allowed is True:
             health.update(phase="requesting", next_action="wake_request", next_action_at=None)

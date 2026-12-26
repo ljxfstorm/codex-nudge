@@ -131,9 +131,9 @@ class ScheduleTests(unittest.TestCase):
         self.assertTrue(engine.prepare(snapshot(18109), 18109, 18109))
         self.assertNotEqual(engine.data["attempt"]["id"], old_id)
 
-    def test_unknown_account_other_bucket_weekly_ambiguity_and_clock_rollback_stop(self):
+    def test_unknown_account_other_bucket_duration_ambiguity_and_clock_rollback_stop(self):
         for value in (snapshot(100, account=None), snapshot(100, account=False), snapshot(100, bucket="other"),
-                      snapshot(100, duration=604800), snapshot(100, used=None), snapshot(100, reset=999999)):
+                      snapshot(100, duration=86400), snapshot(100, used=None), snapshot(100, reset=999999)):
             with self.subTest(value=value), self.assertRaises(ScheduleError):
                 Schedule(None, BINDING).observe(value, 100, 100)
         with self.assertRaises(QuotaError):
@@ -141,6 +141,27 @@ class ScheduleTests(unittest.TestCase):
         engine = self.ready()
         with self.assertRaises(ScheduleError):
             engine.observe(snapshot(90), 90, 90)
+
+    def test_mixed_windows_prefer_five_hours_and_legacy_state_loads(self):
+        engine = self.ready()
+        engine.data.pop("duration_seconds")
+        restored = Schedule(engine.data, BINDING)
+        mixed = Snapshot(True, True, snapshot(103, duration=604800).windows + snapshot(103).windows)
+        self.assertTrue(restored.prepare(mixed, 103, 103))
+
+    def test_duration_change_cancels_preflight_and_requires_new_samples(self):
+        engine = self.ready()
+        self.assertFalse(engine.prepare(snapshot(103, duration=604800), 103, 103))
+        self.assertEqual(engine.observe(snapshot(104, duration=604800), 104, 104), "confirming_reset")
+        self.assertEqual(engine.observe(snapshot(108), 108, 108), "confirming_reset")
+        with self.assertRaises(ScheduleError):
+            self.completed().observe(snapshot(109, duration=604800), 109, 109)
+
+    def test_weekly_fixed_reset_does_not_wake(self):
+        engine = Schedule(None, BINDING)
+        fixed = snapshot(100, duration=604800)
+        self.assertEqual(engine.observe(fixed, 100, 100), "confirming_reset")
+        self.assertEqual(engine.observe(fixed, 102, 102), "stable_window")
 
     def test_invalid_persisted_state_is_not_silently_reinitialized(self):
         for value in ({}, {"schema": True}, {"schema": 1, "binding": BINDING}):

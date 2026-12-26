@@ -65,6 +65,10 @@ def _runtime(directory):
     for key in ("started_at", "updated_at", "stopped_at", "last_successful_query_at", "next_action_at", "last_error_at", "reset_redeem_at"):
         if _number(value.get(key)) and value[key] >= 0:
             result[key] = value[key]
+    if (_number(value.get("weekly_reset_at")) and value["weekly_reset_at"] > 0
+            and _number(value.get("weekly_remaining_percent")) and 0 <= value["weekly_remaining_percent"] <= 100):
+        result["weekly_reset_at"] = value["weekly_reset_at"]
+        result["weekly_remaining_percent"] = value["weekly_remaining_percent"]
     action = value.get("next_action")
     if action is None:
         result["next_action"] = None

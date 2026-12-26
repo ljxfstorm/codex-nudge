@@ -22,6 +22,12 @@ class QuotaTests(unittest.TestCase):
         self.assertIsNone(result.five_hour_window())
         self.assertEqual(len(result.windows), 2)
 
+    def test_additional_bucket_cannot_authorize_weekly_wake(self):
+        result = parse_snapshot({"account_id": "synthetic", "rate_limit": {"allowed": True},
+            "additional_rate_limits": [{"metered_feature": "codex", "rate_limit": {
+                "primary_window": window(604800)}}]}, "synthetic")
+        self.assertIsNone(result.wake_window())
+
     def test_missing_identity_or_permissions_remain_unknown(self):
         result = parse_snapshot({"rate_limit": {"primary_window": window(18000)}}, "synthetic")
         self.assertIsNone(result.account_matches)
