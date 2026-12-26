@@ -57,7 +57,9 @@ QUOTA_WINDOW_SYSTEMD_TESTS=1 uv run --locked python -m unittest discover -s test
 
 ## 发布
 
-内部重构和文档修改可独立合入 main，按实际使用需要安排版本发布与生产升级。
+功能、修复和重构按可独立审阅的变化提交。讨论和验证期间沿用现有版本号，用提交 SHA 标识测试构建。需要记录的用户可见变化先归入 CHANGELOG.md 的 Unreleased。
+
+需求确认、验证通过且决定发布后，再集中更新版本号和变更说明，核对安装与升级行为后创建标签。合并代码不自动触发发版或生产升级。已公开的标签保持不变。
 
 采用 SemVer，代码版本、tag 与 Release 对应同一源码提交；0.x 的破坏性变化也写迁移说明。首版发布源码与变更说明，用户切换到固定 tag 后用 `uv sync --locked` 准备环境，无需维护 wheel/sdist 发行资产或 PyPI 发布。pyproject.toml 的最小构建声明仅用于 uv 本地安装 CLI。
 
