@@ -50,6 +50,7 @@ class WatchTests(unittest.TestCase):
         if url == auth.TOKEN_URL:
             self.refreshes += 1
             self.assertEqual(json.loads((self.directory / "credentials.json").read_text())["phase"], "refresh_pending")
+            self.assertEqual(collect(self.directory)["health"]["state"], "healthy")
             if self.fail_refresh:
                 raise TransportError("uncertain refresh")
             return {"access_token": "NEW_SYNTHETIC_ACCESS", "refresh_token": "NEW_SYNTHETIC_REFRESH", "expires_in": 3600}
@@ -93,6 +94,39 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(path.stat().st_mode & 0o777, 0o640)
         self.assertEqual((self.directory / "credentials.json").stat().st_mode & 0o777, 0o600)
         self.assertEqual((self.gets, self.sent), (2, 0))
+
+    def test_status_distinguishes_http_failures_from_reauthorization(self):
+        path = self.directory.parent / "status.json"
+        for status, state, action in ((401, "blocked", "inspect"), (429, "degraded", None),
+                                      (503, "degraded", None)):
+            with self.subTest(status=status):
+                self.query_errors = [TransportError("PRIVATE", status=status)]
+                with self.assertRaises(TransportError):
+                    watch.run(self.directory, once=True, status_file=path)
+                report = json.loads(path.read_text())
+                self.assertEqual(report["health"]["state"], state)
+                self.assertEqual(report["health"]["action"], action)
+                self.assertNotIn("PRIVATE", path.read_text())
+
+    def test_status_recovers_after_retry_even_when_usage_is_denied(self):
+        path = self.directory.parent / "status.json"
+        self.allowed = False
+        self.query_errors = [TransportError("temporary")]
+        samples = []
+
+        def sleep(delay):
+            samples.append(json.loads(path.read_text())["health"])
+            if len(samples) == 2:
+                raise watch._Terminated()
+            self.now += delay
+
+        with patch.object(watch, "sleep_for", side_effect=sleep):
+            watch.run(self.directory, send=True, status_file=path)
+        self.assertEqual(samples, [
+            {"state": "degraded", "reason": "network_error", "action": None},
+            {"state": "healthy", "reason": None, "action": None}])
+        self.assertEqual(json.loads(path.read_text())["health"],
+                         {"state": "stopped", "reason": "terminated", "action": None})
 
     def test_status_export_failure_preserves_previous_report_and_polling(self):
         path = self.directory.parent / "status.json"
@@ -698,11 +732,14 @@ sys.exit(main(["--state-dir", sys.argv[1], "watch", "--no-send"]))
             value["expires_at"] = 110
             store.write("credentials.json", value)
         self.fail_refresh = True
+        path = self.directory.parent / "status.json"
         with patch.object(watch, "sleep_for") as sleep, self.assertRaises(TransportError):
-            watch.run(self.directory, send=True)
+            watch.run(self.directory, send=True, status_file=path)
         sleep.assert_not_called()
         self.assertEqual(self.refreshes, 1)
         self.assertEqual(self.credentials()["phase"], "refresh_pending")
+        self.assertEqual(json.loads(path.read_text())["health"],
+                         {"state": "blocked", "reason": "reauthorization_required", "action": "reauthorize"})
 
     def test_failed_preflight_is_not_replayed_by_the_read_retry_loop(self):
         self.run_once()
@@ -746,6 +783,8 @@ sys.exit(main(["--state-dir", sys.argv[1], "watch", "--no-send"]))
         self.assertEqual(self.sent, 1)
         self.assertEqual(self.saved()["attempt"]["phase"], "sending")
         self.assertEqual(self.health()["stop_reason"], "network")
+        self.assertEqual(collect(self.directory)["health"],
+                         {"state": "blocked", "reason": "inference_uncertain", "action": "inspect"})
 
     def test_token_expiry_during_read_backoff_returns_to_explicit_renewal(self):
         with StateStore(self.directory) as store:

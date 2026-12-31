@@ -94,7 +94,53 @@ def _runtime(directory):
     return result
 
 
+def _health(report):
+    """Classify the snapshot using only the sanitized diagnostic fields."""
+    auth = report["authentication"]
+    watcher = report["watcher"]
+    runtime = watcher["runtime"]
+    phase = runtime.get("phase")
+    reason = runtime.get("stop_reason")
+    error = runtime.get("last_error", {})
+
+    # Rotation and inference both save an intent before their network call.
+    if auth.get("phase") == "refresh_pending" and phase != "renewing":
+        return "blocked", "reauthorization_required", "reauthorize"
+    if watcher.get("attempt_phase") == "blocked" or (
+            watcher.get("attempt_phase") == "sending" and phase != "requesting"):
+        return "blocked", "inference_uncertain", "inspect"
+    records = (auth, watcher, runtime, report["reset_redemption"])
+    if any(item["record"] not in {"present", "missing"} or item.get("phase") == "invalid"
+           for item in records):
+        return "blocked", "invalid_state", "inspect"
+    if phase == "stopped":
+        if reason in {"completed", "terminated", "interrupted"}:
+            return "stopped", reason, None
+        status = error.get("http_status")
+        if reason == "network" or (reason == "http" and (status == 429 or (status or 0) >= 500)):
+            return "degraded", reason + "_error", None
+        return "blocked", reason or "unknown", "inspect"
+    if runtime["record"] == "missing":
+        return "stopped", "no_observation", None
+    if runtime.get("overdue"):
+        return "degraded", "overdue", None
+    if phase == "retrying" or (phase == "querying" and runtime.get("read_retries")):
+        return "degraded", error.get("kind", "read") + "_error", None
+    if auth.get("phase") == "verification_pending":
+        return "degraded", "verification_pending", None
+    if auth["record"] == "missing":
+        return "blocked", "credentials_missing", "inspect"
+    return "healthy", None, None
+
+
 def collect(directory, *, settings=None):
+    report = _collect(directory, settings=settings)
+    state, reason, action = _health(report)
+    report["health"] = {"state": state, "reason": reason, "action": action}
+    return report
+
+
+def _collect(directory, *, settings):
     """Project known values only; never return raw records or error messages."""
     directory = Path(directory)
     dependencies = {}

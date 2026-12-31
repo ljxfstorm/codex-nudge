@@ -17,6 +17,8 @@ class DiagnosticTests(unittest.TestCase):
     def test_runtime_health_reports_actual_mode_and_overdue_without_network(self):
         with tempfile.TemporaryDirectory() as root:
             directory = Path(root) / 'state'
+            with StateStore(directory) as account:
+                account.write('credentials.json', {'schema': 1, 'phase': 'ready'})
             with StateStore(directory / 'watch') as store:
                 store.write('health.json', {'schema': 1, 'version': '0.1.0', 'phase': 'retrying',
                     'automatic_requests_enabled': True, 'started_at': 90, 'updated_at': 100,
@@ -33,6 +35,7 @@ class DiagnosticTests(unittest.TestCase):
                 self.assertFalse(runtime['overdue'])
                 with patch('quota_window.diagnostics.time.time', return_value=361):
                     self.assertTrue(collect(directory)['watcher']['runtime']['overdue'])
+                    self.assertEqual(collect(directory)['health']['reason'], 'overdue')
                 self.assertEqual(before, (directory / 'watch' / 'health.json').read_bytes())
 
     def test_runtime_health_filters_untrusted_fields_and_marks_stopped(self):
@@ -54,6 +57,21 @@ class DiagnosticTests(unittest.TestCase):
             for key in ('version', 'automatic_requests_enabled', 'read_retries', 'last_successful_query_at'):
                 self.assertNotIn(key, runtime)
 
+    def test_recoverable_verification_and_terminal_redemption_failure(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root) / "state"
+            with StateStore(directory) as account, StateStore(directory / "watch") as store:
+                account.write("credentials.json", {"schema": 1, "phase": "verification_pending"})
+                store.write("health.json", {"schema": 1, "phase": "querying"})
+                self.assertEqual(collect(directory)["health"],
+                                 {"state": "degraded", "reason": "verification_pending", "action": None})
+                account.write("credentials.json", {"schema": 1, "phase": "ready"})
+                store.write("resets.json", {"schema": 1, "attempt": {"phase": "sending"}})
+                self.assertEqual(collect(directory)["health"]["state"], "healthy")
+                store.write("health.json", {"schema": 1, "phase": "stopped", "stop_reason": "reset"})
+                self.assertEqual(collect(directory)["health"],
+                                 {"state": "blocked", "reason": "reset", "action": "inspect"})
+
     def test_absent_state_is_offline_and_creates_nothing(self):
         with tempfile.TemporaryDirectory() as root, patch('quota_window.auth.request_json') as request:
             directory = Path(root) / 'absent'
@@ -62,6 +80,7 @@ class DiagnosticTests(unittest.TestCase):
                 self.assertEqual(main(['--state-dir', str(directory), 'diagnostics']), 0)
             report = json.loads(output.getvalue())
             self.assertTrue(report['offline'])
+            self.assertEqual(report['health']['reason'], 'no_observation')
             self.assertEqual(report['authentication']['record'], 'missing')
             self.assertEqual(report['watcher']['record'], 'missing')
             request.assert_not_called()

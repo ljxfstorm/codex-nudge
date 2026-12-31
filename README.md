@@ -109,6 +109,19 @@ uv run --locked codex-nudge --config ~/.config/codex-nudge/settings.json diagnos
 
 报告包含环境、配置开关、认证阶段、窗口和最近一次 usage；不包含凭据、账户标识、路径、attempt ID、原始回复或日志。`watcher.runtime` 提供后台记录的版本、实际发送开关、最后成功查询、下次动作、读重试次数及安全错误分类；其中 `automatic_requests_enabled` 能反映进程的 `--send` 覆盖。`automatic_resets_enabled` 与 `reset_redeem_at` 表示实际到期兑换开关和下次目标时间，`reset_redemption` 提供独立兑换的阶段与结果。配置部分仍只表示配置文件。
 
+离线 `diagnostics` 和共享 `status.json` 都有顶层 `health` 摘要。按 `state` 判断是否需要关注，`reason` 提供脱敏原因，`action` 给出建议操作。普通 `status` 命令查询账号额度，不用于判断常驻进程是否存活。
+
+| state | 含义 | action |
+| --- | --- | --- |
+| `healthy` | 正常观测，包括等待额度恢复或正常续期 | `null` |
+| `degraded` | 正在重试、等待凭据验证、观测逾期或因临时故障退出 | `null`，持续异常时检查服务 |
+| `blocked` | 需要人工处理 | `reauthorize` 表示续期结果不明，需 `login --reauthorize`。其他异常为 `inspect`，先检查诊断详情 |
+| `stopped` | 正常结束、收到停止信号或尚无观测记录 | `null` |
+
+例如 `{"state":"blocked","reason":"reauthorization_required","action":"reauthorize"}`。Token 到期或单次 HTTP 401 不足以判定需要重新授权。
+
+共享快照不会自行更新。外部监控应先检查 systemd 和文件是否存在，再用当前时间与 `max(updated_at, next_action_at) + 60` 比较（缺少下次动作时只用 `updated_at`）。服务在写入首份快照前失败时，文件可能缺失或属于上次运行。可在 systemd 中设置 `RuntimeDirectoryPreserve=yes` 保留退出时的快照，重启主机仍会清空 `/run`。
+
 runtime 是最后一次本地快照，不证明进程仍活着；超过预定动作时间 60 秒未更新时 `overdue=true`，没有预定时间则从最后更新时间起算。退出时记录 `stopped_at` 与原因；watch 收到 SIGTERM（如 systemd 停止服务）会尽力写入 `stop_reason=terminated`、释放锁并正常退出，请求或续期的不确定标记仍保留。启动早期、落盘失败、强制结束或主机掉电可能只留下旧快照，服务存活状态以 `systemctl --user status codex-nudge.service` 为准。持续运行时，普通观测只在状态、使用权限、额度耗尽/恢复或活跃窗口截止时间明显变化时记录，稳定等待每小时输出一次心跳；部分额度百分比变化和 1 秒截止时间抖动不逐次记录。推理、复核、兑换、认证及错误重试事件保留，`--once` 始终输出本轮观测。查询频率与 runtime 快照不受日志压缩影响。日志保存在前台标准输出或用户 journal，由主机的 journal 保留策略管理。
 
 开发和发布约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。
