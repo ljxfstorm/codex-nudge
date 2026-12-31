@@ -143,27 +143,34 @@ class ExpiringResets:
         self.store.write("resets.json", self.data)
 
     def _usage_allows(self, snapshot, credit, at, emit):
-        if self.min_weekly_used == 0:
-            return True
         windows = [w for w in snapshot.windows if w.bucket == "codex" and w.duration_seconds == 604800]
-        used = windows[0].used_percent if len(windows) == 1 else None
-        known = _number(used) and used <= 100 and snapshot.account_matches is True
-        if known and used >= self.min_weekly_used:
+        weekly = windows[0] if len(windows) == 1 and snapshot.account_matches is True else None
+        used = weekly.used_percent if weekly else None
+        due = credit.expires_at - self.lead
+        self.next_at = due if at < due else min(credit.expires_at, at + 300)
+        if weekly is None or weekly.resets_at is None:
+            reason = "weekly_usage_unavailable"
+        elif credit.expires_at >= weekly.resets_at:
+            reason = "weekly_reset_first"
+        elif at < due:
+            return used == 100 and snapshot.ordinary_usage_allowed is False
+        elif self.min_weekly_used == 0 or (used is not None and used >= self.min_weekly_used):
             self._last_skip = None
             return True
-        # Keep observing until expiry without repeatedly waking on a past due time.
-        self.next_at = min(credit.expires_at, at + 300)
-        reason = "low_weekly_usage" if known else "weekly_usage_unavailable"
+        else:
+            reason = "low_weekly_usage" if used is not None else "weekly_usage_unavailable"
+        if at < due:
+            return False
         key = (credit.id, reason)
         if key != self._last_skip:
             emit({"event": "reset_deferred", "reason": reason,
-                  "weekly_used_percent": used if known else None,
+                  "weekly_used_percent": used,
                   "minimum_weekly_used_percent": self.min_weekly_used,
                   "expires_at": credit.expires_at})
             self._last_skip = key
         return False
 
-    def tick(self, session, schedule, *, send, emit):
+    def tick(self, session, schedule, snapshot, *, send, emit):
         """Return True while ordinary inference must wait for reset recovery."""
         if self.lead is None or not send:
             if self.pending:
@@ -203,8 +210,8 @@ class ExpiringResets:
             available = [c for c in credits if c.supported and c.status == "available"
                          and c.expires_at is not None and c.expires_at > now]
             credit = min(available, key=lambda c: (c.expires_at, c.id), default=None)
-            self.next_at = credit.expires_at - self.lead if credit else None
-            if self.next_at is None or now < self.next_at:
+            self.next_at = None
+            if credit is None or not self._usage_allows(snapshot, credit, now, emit):
                 return False
             if self.attempt and self.attempt["credit_id"] == credit.id:
                 if self.attempt["phase"] == "verified":
@@ -218,7 +225,7 @@ class ExpiringResets:
         def reserve(latest, snapshot, at):
             current = next((c for c in latest if c.id == chosen), None)
             if (current is None or not current.supported or current.status != "available"
-                    or current.expires_at is None or not current.expires_at - self.lead <= at < current.expires_at):
+                    or current.expires_at is None or at >= current.expires_at):
                 if self.pending:
                     raise ResetError("Pending reset credit changed during preflight; preserve its intent.")
                 return None

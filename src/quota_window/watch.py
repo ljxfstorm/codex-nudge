@@ -274,7 +274,7 @@ def _loop(session, engine, resets, health, *, send, once, interval, emit):
             health.update(weekly_reset_at=window.resets_at if weekly else None,
                           weekly_remaining_percent=window.remaining_percent if weekly else None,
                           automatic_resets_enabled=send and resets.lead is not None)
-        reset_wait = resets.tick(session, engine, send=send, emit=emit)
+        reset_wait = resets.tick(session, engine, snapshot, send=send, emit=emit)
         if not reset_wait and decision == "idle_window" and send and snapshot.ordinary_usage_allowed is True:
             health.update(phase="requesting", next_action="wake_request", next_action_at=None)
             completed = engine.wake_once(session)

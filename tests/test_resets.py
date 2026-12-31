@@ -8,6 +8,7 @@ from unittest.mock import patch
 from quota_window.auth import AuthSession, RESET_CREDITS_URL, USAGE_URL
 from quota_window.config import ConfigError, create, load
 from quota_window.diagnostics import collect
+from quota_window.quota import Snapshot, Window
 from quota_window.resets import ExpiringResets, ResetError, parse_credits, parse_outcome
 from quota_window.schedule import PersistentSchedule
 from quota_window.storage import StateStore, StorageError, read_snapshot
@@ -37,6 +38,8 @@ class ResetTests(unittest.TestCase):
         self.fail_after_redeem = False
         self.code = "reset"
         self.weekly_used = 61
+        self.allowed = True
+        self.weekly_reset = self.now + 100000
         self.expire_at_preflight = False
         self.session = AuthSession(self.directory, request=self.request)
         self.binding = self.session.account_binding()
@@ -58,9 +61,9 @@ class ResetTests(unittest.TestCase):
     def request(self, url, **kwargs):
         self.calls.append(url)
         if url == USAGE_URL:
-            return {"account_id": "synthetic-account", "rate_limit": {"allowed": True,
+            return {"account_id": "synthetic-account", "rate_limit": {"allowed": self.allowed,
                 "primary_window": {"limit_window_seconds": 18000, "used_percent": 24, "reset_at": self.now + 1000},
-                "secondary_window": {"limit_window_seconds": 604800, "used_percent": self.weekly_used, "reset_at": self.now + 100000}}}
+                "secondary_window": {"limit_window_seconds": 604800, "used_percent": self.weekly_used, "reset_at": self.weekly_reset}}}
         if url == RESET_CREDITS_URL:
             if self.expire_at_preflight and self.calls.count(url) == 2:
                 self.now += 601
@@ -83,8 +86,11 @@ class ResetTests(unittest.TestCase):
             raise self.failure
         return {"code": self.code, "windows_reset": 2}
 
-    def tick(self, send=True):
-        return self.manager.tick(self.session, self.engine, send=send, emit=self.events.append)
+    def tick(self, send=True, snapshot=None):
+        if snapshot is None:
+            weekly = Window("codex", "secondary", 604800, self.weekly_reset, self.weekly_used)
+            snapshot = Snapshot(True, self.allowed, (weekly,))
+        return self.manager.tick(self.session, self.engine, snapshot, send=send, emit=self.events.append)
 
     def restored(self):
         self.manager = ExpiringResets(self.store, self.binding, 900)
@@ -105,6 +111,52 @@ class ResetTests(unittest.TestCase):
         self.assertEqual(self.cards[1]["status"], "available")
         self.assertNotIn("PRIVATE", json.dumps(self.events))
 
+    def test_weekly_exhaustion_redeems_before_lead_and_recovers_same_key(self):
+        self.cards.pop(0)
+        self.weekly_used = 100
+        self.allowed = False
+        self.failure = TransportError("lost response")
+        with self.assertRaises(TransportError):
+            self.tick()
+        self.restored()
+        self.now += 31
+        self.failure = None
+        self.weekly_used = 0
+        self.allowed = True
+        self.assertTrue(self.tick())
+        self.assertEqual(len(self.posts), 2)
+        self.assertEqual(self.posts[0], self.posts[1])
+
+    def test_early_redemption_requires_both_exhaustion_signals(self):
+        self.cards.pop(0)
+        for self.weekly_used, self.allowed in ((100, True), (100, None), (25, False)):
+            self.assertFalse(self.tick())
+        self.assertEqual(self.calls, [RESET_CREDITS_URL] * 3)
+        self.assertEqual(self.manager.next_at, self.now + 86400 - 900)
+
+    def test_keep_credit_through_weekly_reset_even_with_zero_floor(self):
+        self.manager = ExpiringResets(self.store, self.binding, 900, min_weekly_used_percent=0)
+        self.weekly_used = 100
+        self.allowed = False
+        for self.weekly_reset in (None, self.now + 600, self.now + 599):
+            self.assertFalse(self.tick())
+            self.assertGreater(self.manager.next_at, self.now)
+        self.assertEqual(self.posts, [])
+        self.weekly_reset = self.now + 601
+        self.assertTrue(self.tick())
+
+    def test_preflight_cancels_early_redemption_if_quota_or_deadline_changed(self):
+        self.cards.pop(0)
+        observed = Snapshot(True, False, (Window("codex", "primary", 604800, self.weekly_reset, 100),))
+        self.assertFalse(self.tick(snapshot=observed))
+        self.weekly_used = 100
+        self.allowed = False
+        self.weekly_reset = self.now + 3600
+        self.assertFalse(self.tick(snapshot=observed))
+        self.assertEqual(self.calls.count(USAGE_URL), 2)
+        self.assertEqual(self.posts, [])
+        self.assertIsNone(self.manager.attempt)
+
     def test_low_usage_defers_without_spinning_and_later_qualifies(self):
         self.weekly_used = 19
         self.assertFalse(self.tick())
@@ -120,7 +172,6 @@ class ResetTests(unittest.TestCase):
         self.assertEqual(len(self.posts), 1)
 
     def test_missing_or_ambiguous_weekly_usage_skips_but_zero_disables_guard(self):
-        from quota_window.quota import Snapshot, Window
         for windows in ((), (Window("codex", "secondary", 604800, self.now + 100000, None),),
                         (Window("codex", "secondary", 604800, self.now + 100000, 90),) * 2):
             with self.subTest(windows=windows), patch.object(self.session, "_snapshot", return_value=Snapshot(True, True, windows)):
@@ -350,6 +401,25 @@ class ResetTests(unittest.TestCase):
         self.store.write("resets.json", {})
         with self.assertRaises(ResetError):
             self.restored()
+
+    def test_weekly_only_watch_redeems_on_exhaustion_before_lead(self):
+        self.store.__exit__()
+        self.cards.pop(0)
+        self.weekly_used = 100
+        self.allowed = False
+
+        def request(url, **kwargs):
+            data = self.request(url, **kwargs)
+            if url == USAGE_URL:
+                limits = data["rate_limit"]
+                limits["primary_window"] = limits.pop("secondary_window")
+            return data
+
+        session = AuthSession(self.directory, request=request)
+        with patch.object(watch, "AuthSession", return_value=session):
+            watch.run(self.directory, send=True, once=True, reset_before_expiry_seconds=900,
+                      emit=self.events.append)
+        self.assertEqual([post["credit_id"] for post in self.posts], ["second"])
 
     def test_weekly_only_watch_defers_then_redeems_and_verifies_one_credit(self):
         self.store.__exit__()

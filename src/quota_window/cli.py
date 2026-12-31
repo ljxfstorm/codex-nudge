@@ -40,7 +40,7 @@ def _parser():
     setup.add_argument("--client-id", help="optional compatibility OAuth client ID")
     setup.add_argument("--enable-send", action="store_true", help="explicitly enable automatic requests in this configuration")
     setup.add_argument("--interval", type=float, default=300, help="normal polling seconds (2..3600)")
-    setup.add_argument("--reset-before-expiry", type=float, help="opt in to redeeming expiring reset credits this many seconds before expiry (60..86400); watch also requires --send")
+    setup.add_argument("--reset-before-expiry", type=float, help="enable redemption on weekly exhaustion or near expiry (lead in seconds, 60..86400); requires send mode")
     login = commands.add_parser("login", help="independent browser login or explicit credential recovery")
     login.add_argument("--client-id", help="explicit compatibility OAuth client ID; required for a new login")
     actions = login.add_mutually_exclusive_group()
@@ -59,7 +59,7 @@ def _parser():
     watch.add_argument("--status-file", type=absolute_path, help="atomically publish redacted diagnostics (0640) in a dedicated directory")
     watch.add_argument("--once", action="store_true", help="take one observation and send at most once; verification may need later runs")
     watch.add_argument("--interval", type=float, help="normal polling seconds (2..3600); defaults to configuration or 300")
-    watch.add_argument("--reset-before-expiry", type=float, help="explicitly enable expiring reset redemption (60..86400 seconds); requires send mode")
+    watch.add_argument("--reset-before-expiry", type=float, help="enable redemption on weekly exhaustion or near expiry (lead in seconds, 60..86400); requires send mode")
     service = commands.add_parser("service", help="print a systemd user unit; does not install or start it")
     _send_options(service)
     return parser
